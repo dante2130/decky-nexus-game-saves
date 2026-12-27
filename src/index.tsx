@@ -3,15 +3,31 @@ import { getPosition, setPosition, installSteamMainMenuEntry } from "./steam-mai
 import { callable, definePlugin, routerHook } from "@decky/api";
 import { Focusable, TextField, Navigation, ModalRoot, type ShowModalResult, DropdownItem, ToggleField, SliderField, PanelSection, PanelSectionRow, DialogButton, ConfirmModal, showModal } from "@decky/ui";
 import { applyLanguage, errorText, useLanguage, type Preference } from "./i18n";
-import { useEffect, useState } from "react";
-import { FaArrowLeft, FaCheck, FaHourglassHalf, FaSave, FaSyncAlt } from "react-icons/fa";
+import { useEffect, useRef, useState } from "react";
+import { FaArrowLeft, FaChevronDown, FaCheck, FaExclamationTriangle, FaHandPaper, FaHistory, FaSignOutAlt, FaTrashAlt, FaHourglassHalf, FaSave, FaSyncAlt } from "react-icons/fa";
 
 type Game = {backupCount: number; lastBackupMs: number | null; id: string; name: string; cover?: string; installed: boolean; archived?: boolean; active: boolean};
-type Version = {id: string; size: number; damaged?: boolean; onExit?: boolean; auto: boolean};
+import { defaultView, kinds, kind, toggleKind, visibleVersions, type Version } from "./versions";
+const statusIcons = {manual:FaHandPaper, exit:FaSignOutAlt, beforeRestore:FaHistory, damaged:FaExclamationTriangle};
 type Result = {steamMenu?:boolean; gameMenu?:boolean; language?: Preference; autoBackup?: boolean; archived?: boolean; limit?: number; games?: Game[]; versions?: Version[]; blocked?: boolean; error?: string};
 const request = callable<[string,string,string], Result>("request");
 class PanelEvents extends EventTarget {
   navigation = {detail:false, busy:false};
+  dismissFilter?: () => void;
+  private consumedUntil = 0;
+
+  consumeBack() {
+    if (this.dismissFilter) {
+      this.dismissFilter();
+      return true;
+    }
+    // A single B press can reach both the focused control and the outer modal.
+    return performance.now() < this.consumedUntil;
+  }
+
+  filterClosed() {
+    this.consumedUntil = performance.now() + 250;
+  }
 }
 const quickAccess = new PanelEvents();
 let steamMenuVisible = false;
@@ -47,6 +63,71 @@ function PluginTitle({refreshEvents = quickAccess, popup = false}: {refreshEvent
   </div>;
 }
 
+type Choice = {id:string; label:string; checked:boolean; choose:()=>void};
+
+function VersionPicker({events, title, label, options, multiple = false}: {
+  events:PanelEvents; title:string; label:string; options:Choice[]; multiple?:boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLDivElement>(null);
+  const first = useRef<HTMLDivElement>(null);
+
+  function dismiss() {
+    delete events.dismissFilter;
+    events.filterClosed();
+    setExpanded(false);
+    trigger.current?.focus();
+  }
+
+  function toggle() {
+    if (expanded) return dismiss();
+    events.dismissFilter?.();
+    events.dismissFilter = dismiss;
+    setExpanded(true);
+  }
+
+  useEffect(() => {
+    if (!expanded) return;
+    const close = events.dismissFilter;
+    first.current?.focus();
+    return () => {
+      if (events.dismissFilter === close) delete events.dismissFilter;
+    };
+  }, [expanded, events]);
+
+  function cancel(event: {stopPropagation():void; preventDefault():void}) {
+    if (!events.consumeBack()) return;
+    event.stopPropagation();
+    event.preventDefault();
+  }
+
+  return <Focusable flow-children="column" style={{width:"100%"}}
+    onCancelButton={expanded ? cancel : undefined} onCancel={expanded ? cancel : undefined}
+    onKeyDownCapture={event => { if (event.key === "Escape") cancel(event); }}>
+    <DialogButton ref={trigger} aria-label={title + ": " + label} aria-expanded={expanded}
+      onClick={toggle} onCancelButton={expanded ? cancel : undefined}
+      style={{width:"100%", minWidth:0, padding:"9px 10px", whiteSpace:"normal", lineHeight:1.4}}>
+      <span style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, textAlign:"left"}}>
+        {label}<FaChevronDown size={12} style={{flexShrink:0,transform:expanded ? "rotate(180deg)" : undefined}}/>
+      </span>
+    </DialogButton>
+    {expanded && <div style={{display:"grid", gap:4, padding:"6px 0"}}>
+      {options.map((option,index) => (
+        <DialogButton key={option.id} ref={index === 0 ? first : undefined}
+          aria-pressed={option.checked} onCancelButton={cancel}
+          style={{width:"100%", minWidth:0, textAlign:"left", padding:"6px 10px", whiteSpace:"normal", lineHeight:1.4}}
+          onClick={() => {
+            option.choose();
+            if (!multiple) dismiss();
+          }}>
+          <span style={{display:"inline-block",width:20}}>{option.checked ? "✓" : ""}</span>
+          {option.label}
+        </DialogButton>
+      ))}
+    </div>}
+  </Focusable>;
+}
+
 function Content({initial, refreshEvents = quickAccess, surface}: {
   initial?: MenuTarget; refreshEvents?: PanelEvents; surface: "decky" | "menu" | "overlay";
 }) {
@@ -56,6 +137,7 @@ function Content({initial, refreshEvents = quickAccess, surface}: {
     const timer = setTimeout(() => setQuick(undefined), quick.error ? 7000 : 3000);
     return () => clearTimeout(timer);
   }, [quick]);
+  const [view, setView] = useState(defaultView);
   const [gameQuery, setGameQuery] = useState("");
   const [position, changePosition] = useState(getPosition);
   const {t, locale, preference} = useLanguage();
@@ -83,7 +165,9 @@ function Content({initial, refreshEvents = quickAccess, surface}: {
   }, [game, busy]);
 
   useEffect(() => {
-    const back = () => open();
+    const back = () => {
+      if (!refreshEvents.consumeBack()) open();
+    };
     refreshEvents.addEventListener("back", back);
     const refreshList = () => { setMessage(""); reload(n => n + 1); };
     refreshEvents.addEventListener("refresh", refreshList);
@@ -117,6 +201,7 @@ function Content({initial, refreshEvents = quickAccess, surface}: {
   }, [game, busy, refresh]);
 
   function open(next?: Game) {
+    setView(defaultView);
     setResult({});
     setMessage("");
     select(next);
@@ -248,6 +333,11 @@ function Content({initial, refreshEvents = quickAccess, surface}: {
   const games = (result.games || []).filter(g => !query || g.name.toLocaleLowerCase().includes(query));
   const installed = games.filter(g => g.installed && !g.active);
   const active = games.filter(g => g.active);
+  const visible = visibleVersions(result.versions ?? [], view, t, locale);
+  const selected = view.selected;
+  const filterLabel = !selected.length ? t.allStatuses : selected.length === 1
+    ? t[selected[0]] : t.selected + ": " + selected.length;
+  const sortLabels = {date:t.sortDate, size:t.sortSize, kind:t.sortType};
   const archived = game?.archived || result.archived;
   const archives = games.filter(g => g.archived);
   const history = games.filter(g => !g.installed && !g.archived && !g.active);
@@ -258,34 +348,97 @@ function Content({initial, refreshEvents = quickAccess, surface}: {
       {busy && game ? t.working : status}
     </PanelSection>}
     {game ? <>
-      <PanelSection title={game.name}>
+      <PanelSection>
+        <PanelSectionRow>
+          <Focusable flow-children="horizontal" style={{display:"flex", alignItems:"center", gap:8, width:"100%", marginBottom:8}}>
+            <strong style={{flex:1, minWidth:0, overflowWrap:"anywhere"}}>{game.name}</strong>
+            {!archived && <DialogButton disabled={disabled} style={iconStyle}
+              aria-label={t.create} onOKActionDescription={t.create} onClick={() => run("backup")}>
+              <FaSave size={16} title={t.create}/>
+            </DialogButton>}
+            {!!result.versions?.length && <DialogButton disabled={busy} style={iconStyle}
+              aria-label={t.clear} onOKActionDescription={t.clear}
+              onClick={() => showModal(<ConfirmModal strCancelButtonText={t.cancel}
+                strTitle={t.clearTitle}
+                strDescription={t.clearBody.replace("{count}", String(result.versions!.length)).replace("{game}", () => game.name)}
+                strOKButtonText={t.clear} onOK={() => void run("delete_all")}/>)}>
+              <FaTrashAlt size={16} title={t.clear} color="#ff8989"/>
+            </DialogButton>}
+          </Focusable>
+        </PanelSectionRow>
         {result.blocked && <div>{t.closeGame}</div>}
-        {!archived && <PanelSectionRow><DialogButton disabled={disabled} style={{marginBottom:result.versions?.length ? 10 : 0}} onClick={() => run("backup")}>{t.create}</DialogButton></PanelSectionRow>}
-        {!!result.versions?.length && <PanelSectionRow>
-          <DialogButton disabled={busy} onClick={() => showModal(<ConfirmModal strCancelButtonText={t.cancel}
-            strTitle={t.clearTitle}
-            strDescription={t.clearBody.replace("{count}", String(result.versions!.length)).replace("{game}", () => game.name)}
-            strOKButtonText={t.clear} onOK={() => void run("delete_all")}/>)}>
-            {t.clear} ({result.versions.length})
-          </DialogButton>
-        </PanelSectionRow>}
       </PanelSection>
-      <PanelSection title={archived ? t.saved : t.versions}>
+      <PanelSection title={(archived ? t.saved : t.versions) + (result.versions ? " (" +
+        (view.selected.length ? visible.length + "/" : "") + result.versions.length + ")" : "")}>
+        {!!result.versions?.length && <>
+          <PanelSectionRow>
+            <VersionPicker events={refreshEvents} title={t.status} label={filterLabel} multiple
+              options={([ "all", ...kinds ] as const).map(k => ({
+                id:k, label:k === "all" ? t.allStatuses : t[k],
+                checked:k === "all" ? !selected.length : selected.includes(k),
+                choose:() => setView(old => ({...old,selected:k === "all" ? [] : toggleKind(old.selected,k)}))
+              }))}/>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <div style={{width:"100%", padding:"12px 0"}}>
+              <ToggleField label={t.groupStatus} checked={view.grouped} onChange={grouped => setView({...view,grouped})}/>
+            </div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <Focusable flow-children="row" style={{display:"flex", gap:6, alignItems:"center", marginBottom:10}}>
+              <div style={{flex:1,minWidth:0}}>
+                <VersionPicker events={refreshEvents} title={t.sortBy} label={sortLabels[view.sort]}
+                  options={(["date","size","kind"] as const).map(key => ({
+                    id:key, label:sortLabels[key], checked:view.sort === key,
+                    choose:() => setView(old => ({...old,sort:key}))
+                  }))}/>
+              </div>
+              {[false,true].map(desc => {
+                const label = desc ? t.descending : t.ascending;
+                const chosen = view.descending === desc;
+                return <DialogButton key={label} aria-label={label} onOKActionDescription={label} aria-pressed={chosen}
+                  style={{...iconStyle, background:chosen ? "#fff" : undefined, color:chosen ? "#0e141b" : undefined}}
+                  onClick={() => setView({...view,descending:desc})}>{desc ? "↓" : "↑"}</DialogButton>;
+              })}
+            </Focusable>
+          </PanelSectionRow>
+          {!visible.length && <div role="status">{t.noVersions}</div>}
+        </>}
         {result.versions?.length === 0 && t.empty}
-        {result.versions?.map(v => <PanelSectionRow key={v.id}>
-          <DialogButton disabled={disabled || v.damaged} style={{width:"100%",lineHeight:1.5,padding:"8px 0"}}
-            onClick={() => showModal(<ConfirmModal strCancelButtonText={t.cancel} strTitle={t.restoreTitle}
-              strDescription={game.name + " • " + date(v) + ". " + t.restoreBody}
-              strOKButtonText={t.restore} onOK={() => void run("restore", v)}/>)}>
-            {date(v)}<br/><small>{v.damaged ? t.damaged : v.onExit ? t.exit : v.auto ? t.beforeRestore : t.manual} · {Math.ceil(v.size/1024)} {t.kb}</small>
-          </DialogButton>
-          <DialogButton disabled={busy} style={{width:"100%", marginTop:8, marginBottom:10, fontSize:13}}
-            onClick={() => showModal(<ConfirmModal strCancelButtonText={t.cancel} strTitle={t.deleteTitle}
-              strDescription={game.name + " • " + date(v) + ". " + t.deleteBody}
-              strOKButtonText={t.remove} onOK={() => void run("delete", v)}/>)}>
-            {t.deleteBackup}
-          </DialogButton>
-        </PanelSectionRow>)}
+        {visible.map((v,index) => {
+          const source = kind(v);
+          const Icon = statusIcons[source];
+          const label = t[source];
+          const heading = view.grouped && (!index || kind(visible[index-1]) !== source);
+          const timestamp = date(v);
+          const size = Math.ceil(v.size / 1024) + " " + t.kb;
+          return <PanelSectionRow key={v.id}>
+            {heading && <div style={{margin:"10px 0 6px",fontWeight:600}}>{label}</div>}
+            <Focusable flow-children="horizontal" style={{display:"flex", width:"100%", gap:8, alignItems:"stretch", marginBottom:8}}>
+              <DialogButton disabled={disabled || v.damaged} onOKActionDescription={t.restore}
+                style={{flex:1, minWidth:0, textAlign:"left", padding:"9px 10px", whiteSpace:"normal", lineHeight:1.35}}
+                onClick={() => showModal(<ConfirmModal strCancelButtonText={t.cancel} strTitle={t.restoreTitle}
+                  strDescription={game.name + " • " + timestamp + ". " + t.restoreBody}
+                  strOKButtonText={t.restore} onOK={() => void run("restore", v)}/>)}>
+                <div style={{display:"flex", alignItems:"center", flexWrap:"wrap", gap:"4px 12px", fontSize:14}}>
+                  <span>{timestamp}</span>
+                  <span style={{fontSize:12, opacity:0.85, whiteSpace:"nowrap"}}>{size}</span>
+                  <span style={{display:"inline-flex", alignItems:"center", gap:6, fontSize:13,
+                    flexBasis:surface === "decky" ? "100%" : "auto"}}>
+                    <Icon size={14} aria-hidden="true"/>{label}
+                  </span>
+                </div>
+              </DialogButton>
+              <DialogButton disabled={busy} aria-label={t.deleteBackup + " — " + timestamp}
+                onOKActionDescription={t.deleteBackup} style={{...iconStyle, width:40, minWidth:40, height:"auto"}}
+                onClick={() => showModal(<ConfirmModal strCancelButtonText={t.cancel} strTitle={t.deleteTitle}
+                  strDescription={game.name + " • " + timestamp + ". " + t.deleteBody}
+                  strOKButtonText={t.remove} onOK={() => void run("delete", v)}/>)}>
+                <FaTrashAlt size={15} title={t.deleteBackup}/>
+              </DialogButton>
+            </Focusable>
+          </PanelSectionRow>;
+        })}
       </PanelSection>
     </> : <>
       {surface === "menu" && <div style={{marginBottom:12}}>
@@ -354,7 +507,10 @@ function Content({initial, refreshEvents = quickAccess, surface}: {
 
 function SavesPopup({initial, closeModal}: {initial?:MenuTarget; closeModal?:()=>void}) {
   const [events] = useState(() => new PanelEvents());
-  return <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize modalClassName="nexus-saves-popup">
+  function cancelPopup() {
+    if (!events.consumeBack()) closeModal?.();
+  }
+  return <ModalRoot closeModal={cancelPopup} onCancel={cancelPopup} bAllowFullSize modalClassName="nexus-saves-popup">
     <style>{`
       .nexus-saves-popup > .ModalPosition_Content {
         width: 100vw;
