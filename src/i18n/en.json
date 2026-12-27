@@ -72,5 +72,16 @@
   "errMenu": "Could not save menu settings.",
   "menuSettings": "Menu",
   "searchGames": "Search games",
-  "noMatches": "No games match your search."
+  "noMatches": "No games match your search.",
+  "status": "Status",
+  "allStatuses": "All statuses",
+  "selected": "Selected",
+  "groupStatus": "Group by status",
+  "sortBy": "Sort by",
+  "sortDate": "Date",
+  "sortSize": "Size",
+  "sortType": "Creation type",
+  "ascending": "Ascending",
+  "descending": "Descending",
+  "noVersions": "No backups match the selected statuses."
 }

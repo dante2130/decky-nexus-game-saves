@@ -1,6 +1,6 @@
 {
   "name": "decky-nexus-game-saves",
-  "version": "0.4.6",
+  "version": "0.4.10",
   "description": "Local save versions for Nexus games",
   "type": "module",
   "scripts": {
